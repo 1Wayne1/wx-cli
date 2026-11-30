@@ -249,9 +249,7 @@ pub fn capture_key_windows(
     }
 
     if !opened_any {
-        if let Some(err) = last_open_err {
-            return Err(err);
-        }
+        return Err(last_open_err.unwrap_or(KeychainError::NoKeysFound));
     }
 
     // Final cross-validation across any still-unmatched salts using keys found across PIDs.

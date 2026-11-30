@@ -29,13 +29,17 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      - name: Install OpenSSL for SQLCipher (Windows)
+      - name: Setup Perl & NASM for vendored OpenSSL (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          vcpkg install openssl:x64-windows-static-md
-          echo "VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT" >> $env:GITHUB_ENV
-          echo "OPENSSL_STATIC=1" >> $env:GITHUB_ENV
+          if (Test-Path "C:\Strawberry\perl\bin") {
+            echo "C:\Strawberry\perl\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+          if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
+            choco install nasm -y --no-progress
+            echo "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
 
       - name: Build release
         run: cargo build --release --target ${{ matrix.target }}

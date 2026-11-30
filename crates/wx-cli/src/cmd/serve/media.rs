@@ -532,7 +532,7 @@ fn query_hardlink_entries(
         }
     }
 
-    let result = if let Some(ref conn) = *guard {
+    if let Some(ref conn) = *guard {
         wx_media::query_hardlink_with_conn(conn, media_type, key)
             .map_err(|e| map_media_lookup_err(key, e))
     } else {
@@ -541,8 +541,7 @@ fn query_hardlink_entries(
             .map_err(|e| ServeError::Db(e.to_string()))?;
         wx_media::query_hardlink_with_conn(&conn, media_type, key)
             .map_err(|e| map_media_lookup_err(key, e))
-    };
-    result
+    }
 }
 
 fn find_media_db_paths(media_db_dir: &Path) -> Result<Vec<PathBuf>, ServeError> {

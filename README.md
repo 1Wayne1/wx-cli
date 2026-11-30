@@ -56,7 +56,7 @@ wx-cli 提供了最关键的两样东西：完整的历史上下文，以及持�
 
 - 无需关闭系统安全保护，无需篡改或重签名 `Weixin.exe`，也无需 `WriteProcessMemory` / DLL 注入。
 - 运行并登录 Windows 微信 4.x（`Weixin.exe`），在**同一用户会话**下执行 `wx-cli key extract` 或 `wx-cli key scan` 即可通过只读 `ReadProcessMemory` 提取分库密钥（`enc_keys`），并直接通过 SQLCipher 只读打开加密数据库（零明文 SQLite 落盘）。
-- 从源码在 Windows 构建需要 MSVC 工具链及 OpenSSL（推荐 `vcpkg install openssl:x64-windows-static-md`）。
+- 从源码在 Windows 构建会自动静态编译内置 OpenSSL（`bundled-sqlcipher-vendored-openssl`），仅需 MSVC 工具链、Strawberry Perl 与 NASM，产出单文件零 DLL 依赖的 `wx-cli.exe`。
 
 ## 安装
 

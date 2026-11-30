@@ -134,10 +134,10 @@ pub fn check_vm_read_access() -> (bool, String) {
 
 /// Read WeChat 4.x version from `HKCU\Software\Tencent\Weixin\Version`.
 pub fn get_wechat_version() -> Result<String, KeychainError> {
-    if let Some(raw) = query_reg_dword(REG_WEIXIN_SUBKEY, "Version") {
-        if let Some(ver) = decode_windows_wechat_version(raw) {
-            return Ok(ver);
-        }
+    if let Some(ver) =
+        query_reg_dword(REG_WEIXIN_SUBKEY, "Version").and_then(decode_windows_wechat_version)
+    {
+        return Ok(ver);
     }
 
     Err(KeychainError::Other(
