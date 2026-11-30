@@ -56,49 +56,79 @@ pub fn persisted_derived_keys(
 }
 
 /// Open encrypted WeChat DB directory directly (no pool, no FTS).
+/// Supports both `raw_key` and per-DB `EncKeys`/`EncKey` key material.
 /// For one-shot commands: contacts, sessions, query, search, export.
 pub fn open_encrypted_db(account: &AccountContext) -> Result<wx_db::WechatDb, ContextError> {
-    let raw_key = account
-        .raw_key
-        .ok_or_else(|| ContextError::Cache("raw_key required for encrypted direct open".into()))?;
     let encrypted_root = account.data_dir.join("db_storage");
     let derived_keys = persisted_derived_keys(account)?;
-    let db =
-        wx_db::WechatDb::open_encrypted_with_key_cache(&encrypted_root, raw_key, &derived_keys)?;
+    let db = if let Some(raw_key) = account.raw_key {
+        wx_db::WechatDb::open_encrypted_with_key_cache(&encrypted_root, raw_key, &derived_keys)?
+    } else if account.can_direct_open() {
+        wx_db::WechatDb::open_encrypted_with_key_material(
+            &encrypted_root,
+            &account.key_material,
+            &derived_keys,
+        )?
+    } else {
+        return Err(ContextError::Cache(
+            "raw_key or enc_keys required for encrypted direct open".into(),
+        ));
+    };
     Ok(db)
 }
 
 /// Open only encrypted contact.db and session.db directly.
+/// Supports both `raw_key` and per-DB `EncKeys`/`EncKey` key material.
 /// This avoids deriving keys for and scanning message shards for core-only commands.
 pub fn open_encrypted_db_core(account: &AccountContext) -> Result<wx_db::WechatDb, ContextError> {
-    let raw_key = account
-        .raw_key
-        .ok_or_else(|| ContextError::Cache("raw_key required for encrypted direct open".into()))?;
     let encrypted_root = account.data_dir.join("db_storage");
     let derived_keys = persisted_derived_keys(account)?;
-    let db = wx_db::WechatDb::open_encrypted_core_with_key_cache(
-        &encrypted_root,
-        raw_key,
-        &derived_keys,
-    )?;
+    let db = if let Some(raw_key) = account.raw_key {
+        wx_db::WechatDb::open_encrypted_core_with_key_cache(
+            &encrypted_root,
+            raw_key,
+            &derived_keys,
+        )?
+    } else if account.can_direct_open() {
+        wx_db::WechatDb::open_encrypted_core_with_key_material(
+            &encrypted_root,
+            &account.key_material,
+            &derived_keys,
+        )?
+    } else {
+        return Err(ContextError::Cache(
+            "raw_key or enc_keys required for encrypted direct open".into(),
+        ));
+    };
     Ok(db)
 }
 
 /// Open encrypted WeChat DB directory with connection pool and FTS tokenizer.
+/// Supports both `raw_key` and per-DB `EncKeys`/`EncKey` key material.
 /// For long-running serve mode only.
 pub fn open_encrypted_db_with_pool(
     account: &AccountContext,
 ) -> Result<wx_db::WechatDb, ContextError> {
-    let raw_key = account
-        .raw_key
-        .ok_or_else(|| ContextError::Cache("raw_key required for encrypted direct open".into()))?;
     let encrypted_root = account.data_dir.join("db_storage");
     let derived_keys = persisted_derived_keys(account)?;
-    let db = wx_db::WechatDb::open_encrypted_with_pool_and_key_cache(
-        &encrypted_root,
-        raw_key,
-        &derived_keys,
-        register_mm_fts_tokenizer,
-    )?;
+    let db = if let Some(raw_key) = account.raw_key {
+        wx_db::WechatDb::open_encrypted_with_pool_and_key_cache(
+            &encrypted_root,
+            raw_key,
+            &derived_keys,
+            register_mm_fts_tokenizer,
+        )?
+    } else if account.can_direct_open() {
+        wx_db::WechatDb::open_encrypted_with_pool_and_key_material(
+            &encrypted_root,
+            &account.key_material,
+            &derived_keys,
+            register_mm_fts_tokenizer,
+        )?
+    } else {
+        return Err(ContextError::Cache(
+            "raw_key or enc_keys required for encrypted direct open".into(),
+        ));
+    };
     Ok(db)
 }

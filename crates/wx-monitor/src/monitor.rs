@@ -96,10 +96,8 @@ fn is_backend_unavailable(err: &notify::Error) -> bool {
 impl WechatMonitor {
     /// Start monitoring the encrypted session directory.
     pub fn start(config: MonitorConfig) -> Result<Self, MonitorError> {
-        // 1 & 2. Open DB — direct encrypted or decrypt+cache
-        let (db, cache) = if let (Some(raw_key), Some(ref encrypted_root)) =
-            (config.raw_key, &config.encrypted_root)
-        {
+        // 1 & 2. Open DB — direct encrypted (raw_key or EncKeys) or decrypt+cache
+        let (db, cache) = if let Some(ref encrypted_root) = config.encrypted_root {
             let derived_keys: Vec<EncKeyPair> = match &config.key_material {
                 KeyMaterial::EncKeys(pairs) => pairs.clone(),
                 KeyMaterial::EncKey { key, salt } => vec![EncKeyPair {
@@ -108,12 +106,29 @@ impl WechatMonitor {
                 }],
                 KeyMaterial::RawKey(_) => Vec::new(),
             };
-            let db = WechatDb::open_encrypted_core_with_key_cache(
-                encrypted_root,
-                raw_key,
-                &derived_keys,
-            )?;
-            (db, None)
+            let direct_res = if let Some(raw_key) = config.raw_key {
+                WechatDb::open_encrypted_core_with_key_cache(encrypted_root, raw_key, &derived_keys)
+            } else {
+                WechatDb::open_encrypted_core_with_key_material(
+                    encrypted_root,
+                    &config.key_material,
+                    &derived_keys,
+                )
+            };
+            match direct_res {
+                Ok(db) => (db, None),
+                Err(wx_db::DbError::EncryptionKey(_)) if config.raw_key.is_none() => {
+                    let mut cache = DecryptCache::new(
+                        config.encrypted_session_dir.clone(),
+                        config.key_material.clone(),
+                        config.params,
+                    )?;
+                    cache.initial_decrypt()?;
+                    let db = WechatDb::open_core(cache.decrypted_root())?;
+                    (db, Some(cache))
+                }
+                Err(err) => return Err(MonitorError::Db(err)),
+            }
         } else {
             let mut cache = DecryptCache::new(
                 config.encrypted_session_dir.clone(),

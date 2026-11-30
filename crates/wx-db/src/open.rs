@@ -18,16 +18,16 @@ pub(crate) struct MessageShard {
     pub end_unix: i64,
 }
 
-/// A raw WeChat key plus an in-process cache of SQLCipher's derived keys.
+/// SQLCipher key state supporting both universal `raw_key` (with per-salt KDF
+/// cache) and per-database `EncKeys` (salt -> enc_key map without a raw key).
 ///
-/// SQLCipher normally runs its 256k-round PBKDF2 every time a connection is
-/// opened. WeChat uses a different salt per database, but the same database is
-/// often opened several times during one command (metadata scan, query, count,
-/// refresh). Passing SQLCipher's raw keyspec lets us derive once per salt and
-/// reuse the result for every subsequent connection.
+/// Passing SQLCipher's raw keyspec (`x'<enc_key><salt>'`) to `sqlite3_key()`
+/// skips 256k-round PBKDF2 and lets `EncKeys`-only accounts (e.g. Windows
+/// read-only memory scan) open encrypted WeChat databases directly with zero
+/// plaintext SQLite files on disk.
 #[derive(Clone)]
 pub(crate) struct SqlcipherKey {
-    raw_key: [u8; 32],
+    raw_key: Option<[u8; 32]>,
     derived_keys: Arc<Mutex<HashMap<[u8; 16], CachedKey>>>,
 }
 
@@ -35,7 +35,7 @@ pub(crate) struct SqlcipherKey {
 struct CachedKey {
     key: [u8; 32],
     /// Preloaded keys come from the persisted key store and get one raw-key
-    /// fallback if validation fails. Keys derived in this process are trusted.
+    /// fallback if validation fails (when `raw_key` is available).
     preloaded: bool,
 }
 
@@ -58,9 +58,54 @@ impl SqlcipherKey {
             })
             .collect();
         Self {
-            raw_key,
+            raw_key: Some(raw_key),
             derived_keys: Arc::new(Mutex::new(derived_keys)),
         }
+    }
+
+    fn from_enc_keys(pairs: &[wx_decrypt::EncKeyPair]) -> Self {
+        let derived_keys = pairs
+            .iter()
+            .map(|pair| {
+                (
+                    pair.salt,
+                    CachedKey {
+                        key: pair.key,
+                        preloaded: false,
+                    },
+                )
+            })
+            .collect();
+        Self {
+            raw_key: None,
+            derived_keys: Arc::new(Mutex::new(derived_keys)),
+        }
+    }
+
+    fn from_key_material(
+        material: &wx_decrypt::KeyMaterial,
+        preloaded: &[wx_decrypt::EncKeyPair],
+    ) -> Self {
+        match material {
+            wx_decrypt::KeyMaterial::RawKey(rk) => Self::with_preloaded(*rk, preloaded),
+            wx_decrypt::KeyMaterial::EncKey { key, salt } => {
+                let mut pairs = preloaded.to_vec();
+                pairs.push(wx_decrypt::EncKeyPair {
+                    key: *key,
+                    salt: *salt,
+                });
+                Self::from_enc_keys(&pairs)
+            }
+            wx_decrypt::KeyMaterial::EncKeys(pairs) => {
+                let mut merged = preloaded.to_vec();
+                merged.extend_from_slice(pairs);
+                Self::from_enc_keys(&merged)
+            }
+        }
+    }
+
+    pub(crate) fn has_raw_key(&self) -> bool {
+        self.raw_key.is_some()
     }
 
     fn keyspec_for_path(&self, path: &Path) -> Result<(Vec<u8>, [u8; 16], bool), DbError> {
@@ -71,17 +116,24 @@ impl SqlcipherKey {
             let mut cache = self.derived_keys.lock().map_err(|_| {
                 DbError::EncryptionKey("derived-key cache lock was poisoned".into())
             })?;
-            *cache.entry(salt).or_insert_with(|| {
-                let key = wx_decrypt::kdf::derive_enc_key(
-                    &self.raw_key,
-                    &salt,
-                    &wx_decrypt::MACOS_4_1_7_31,
-                );
-                CachedKey {
+            if let Some(entry) = cache.get(&salt).copied() {
+                entry
+            } else if let Some(raw_key) = self.raw_key {
+                let key =
+                    wx_decrypt::kdf::derive_enc_key(&raw_key, &salt, &wx_decrypt::MACOS_4_1_7_31);
+                let entry = CachedKey {
                     key,
                     preloaded: false,
-                }
-            })
+                };
+                cache.insert(salt, entry);
+                entry
+            } else {
+                return Err(DbError::EncryptionKey(format!(
+                    "no enc_key matches database salt {} for {}",
+                    hex::encode(salt),
+                    path.display()
+                )));
+            }
         };
 
         // SQLCipher raw-key syntax includes the original 16-byte database salt.
@@ -102,8 +154,13 @@ impl SqlcipherKey {
     }
 
     fn rederive_keyspec(&self, salt: [u8; 16]) -> Result<Vec<u8>, DbError> {
-        let key =
-            wx_decrypt::kdf::derive_enc_key(&self.raw_key, &salt, &wx_decrypt::MACOS_4_1_7_31);
+        let raw_key = self.raw_key.ok_or_else(|| {
+            DbError::EncryptionKey(format!(
+                "cannot rederive key for salt {} without raw_key",
+                hex::encode(salt)
+            ))
+        })?;
+        let key = wx_decrypt::kdf::derive_enc_key(&raw_key, &salt, &wx_decrypt::MACOS_4_1_7_31);
         self.derived_keys
             .lock()
             .map_err(|_| DbError::EncryptionKey("derived-key cache lock was poisoned".into()))?
@@ -163,6 +220,16 @@ pub fn open_readonly_connection(
     open_connection(path, key.as_ref())
 }
 
+/// Open a read-only connection using any [`wx_decrypt::KeyMaterial`] (`RawKey`,
+/// `EncKey`, or `EncKeys`) via SQLCipher's `sqlite3_key()`.
+pub fn open_readonly_connection_with_key_material(
+    path: &Path,
+    key_material: Option<&wx_decrypt::KeyMaterial>,
+) -> Result<Connection, DbError> {
+    let key = key_material.map(|km| SqlcipherKey::from_key_material(km, &[]));
+    open_connection(path, key.as_ref())
+}
+
 pub(crate) fn open_connection(
     path: &Path,
     sqlcipher_key: Option<&SqlcipherKey>,
@@ -176,7 +243,7 @@ pub(crate) fn open_connection(
                 }
                 Ok(conn)
             }
-            Err(DbError::EncryptionKey(_)) if preloaded => {
+            Err(DbError::EncryptionKey(_)) if preloaded && key.has_raw_key() => {
                 // Persisted entries are an optimization, never a single point of
                 // failure. Re-derive once from the raw key if an entry is stale.
                 let keyspec = key.rederive_keyspec(salt)?;
@@ -299,6 +366,81 @@ impl WechatDb {
         Self::open_with_pool_internal(
             path,
             Some(SqlcipherKey::with_preloaded(raw_key, pairs)),
+            fts_init,
+        )
+    }
+
+    /// Open an encrypted WeChat database directory directly using per-DB `EncKeyPair`s
+    /// (no `raw_key` required).
+    pub fn open_encrypted_with_enc_keys(
+        path: impl AsRef<Path>,
+        pairs: &[wx_decrypt::EncKeyPair],
+    ) -> Result<Self, DbError> {
+        Self::open_internal(
+            path.as_ref(),
+            Some(SqlcipherKey::from_enc_keys(pairs)),
+            true,
+        )
+    }
+
+    /// Core-only variant of [`WechatDb::open_encrypted_with_enc_keys`].
+    pub fn open_encrypted_core_with_enc_keys(
+        path: impl AsRef<Path>,
+        pairs: &[wx_decrypt::EncKeyPair],
+    ) -> Result<Self, DbError> {
+        Self::open_internal(
+            path.as_ref(),
+            Some(SqlcipherKey::from_enc_keys(pairs)),
+            false,
+        )
+    }
+
+    /// Pool variant of [`WechatDb::open_encrypted_with_enc_keys`].
+    pub fn open_encrypted_with_pool_and_enc_keys(
+        path: impl AsRef<Path>,
+        pairs: &[wx_decrypt::EncKeyPair],
+        fts_init: impl Fn(&Connection) -> Result<(), String> + Send + Sync + 'static,
+    ) -> Result<Self, DbError> {
+        Self::open_with_pool_internal(path, Some(SqlcipherKey::from_enc_keys(pairs)), fts_init)
+    }
+
+    /// Open an encrypted directory directly using any [`wx_decrypt::KeyMaterial`]
+    /// (`RawKey`, `EncKey`, or `EncKeys`), optionally seeded with cached `preloaded` pairs.
+    pub fn open_encrypted_with_key_material(
+        path: impl AsRef<Path>,
+        material: &wx_decrypt::KeyMaterial,
+        preloaded: &[wx_decrypt::EncKeyPair],
+    ) -> Result<Self, DbError> {
+        Self::open_internal(
+            path.as_ref(),
+            Some(SqlcipherKey::from_key_material(material, preloaded)),
+            true,
+        )
+    }
+
+    /// Core-only variant of [`WechatDb::open_encrypted_with_key_material`].
+    pub fn open_encrypted_core_with_key_material(
+        path: impl AsRef<Path>,
+        material: &wx_decrypt::KeyMaterial,
+        preloaded: &[wx_decrypt::EncKeyPair],
+    ) -> Result<Self, DbError> {
+        Self::open_internal(
+            path.as_ref(),
+            Some(SqlcipherKey::from_key_material(material, preloaded)),
+            false,
+        )
+    }
+
+    /// Pool variant of [`WechatDb::open_encrypted_with_key_material`].
+    pub fn open_encrypted_with_pool_and_key_material(
+        path: impl AsRef<Path>,
+        material: &wx_decrypt::KeyMaterial,
+        preloaded: &[wx_decrypt::EncKeyPair],
+        fts_init: impl Fn(&Connection) -> Result<(), String> + Send + Sync + 'static,
+    ) -> Result<Self, DbError> {
+        Self::open_with_pool_internal(
+            path,
+            Some(SqlcipherKey::from_key_material(material, preloaded)),
             fts_init,
         )
     }
@@ -735,5 +877,56 @@ mod tests {
             .query_row("SELECT id FROM t", [], |r| r.get(0))
             .unwrap();
         assert_eq!(val, 42);
+    }
+
+    #[test]
+    fn open_encrypted_with_enc_keys_succeeds_without_raw_key() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("db_storage");
+        let raw_key = [0xAB_u8; 32];
+        build_encrypted_db_storage(&root, &raw_key);
+
+        let contact_path = root.join("contact").join("contact.db");
+        let session_path = root.join("session").join("session.db");
+        let message_path = root.join("message").join("message_0.db");
+
+        let pairs: Vec<wx_decrypt::EncKeyPair> = [&contact_path, &session_path, &message_path]
+            .iter()
+            .map(|p| {
+                let salt = wx_decrypt::read_db_salt(p).unwrap();
+                let key =
+                    wx_decrypt::kdf::derive_enc_key(&raw_key, &salt, &wx_decrypt::MACOS_4_1_7_31);
+                wx_decrypt::EncKeyPair { key, salt }
+            })
+            .collect();
+
+        let mut db = WechatDb::open_encrypted_with_enc_keys(&root, &pairs).unwrap();
+        assert_eq!(db.shards.len(), 1);
+        assert_eq!(db.shards[0].start_unix, 1700000000);
+        db.reopen_sessions().unwrap();
+        db.reopen_contacts().unwrap();
+
+        let km = wx_decrypt::KeyMaterial::EncKeys(pairs);
+        let conn = open_readonly_connection_with_key_material(&contact_path, Some(&km)).unwrap();
+        let n: i64 = conn
+            .query_row("SELECT count(*) FROM contact", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn open_encrypted_with_enc_keys_fails_when_salt_missing() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("db_storage");
+        let raw_key = [0xAB_u8; 32];
+        build_encrypted_db_storage(&root, &raw_key);
+
+        let pairs = vec![wx_decrypt::EncKeyPair {
+            key: [0x11; 32],
+            salt: [0x22; 16],
+        }];
+
+        let err = WechatDb::open_encrypted_with_enc_keys(&root, &pairs).unwrap_err();
+        assert!(matches!(err, DbError::EncryptionKey(_)));
     }
 }

@@ -87,11 +87,12 @@ pub fn cmd_export(
     })?;
     print_detection_note(&acct);
 
-    // For --no-media with raw_key: fully direct. Otherwise need cache for media.
-    let (db, cache) = if acct.raw_key.is_some() && no_media {
-        let (db, _, _) = open_db_all(&acct, decrypt_progress_callback)?;
-        (db, None::<PersistentCache>)
-    } else if acct.raw_key.is_some() {
+    // For --no-media with direct-open key material (raw_key or enc_keys): fully direct.
+    // Otherwise need cache for media resolution.
+    let (db, cache) = if acct.can_direct_open() && no_media {
+        let (db, cache, _) = open_db_all(&acct, decrypt_progress_callback)?;
+        (db, cache)
+    } else if acct.can_direct_open() {
         // Messages via direct encrypted open; media files (dat/video/file) live outside
         // db_storage and need decrypted hardlink.db + message_resource DB for resolution.
         // DecryptScope doesn't yet have a MediaOnly variant, so we decrypt all DBs.
@@ -99,12 +100,20 @@ pub fn cmd_export(
         eprintln!(
             "Direct encrypted open (SQLCipher) for messages; decrypt cache for media resolution"
         );
-        let db = wx_context::open_encrypted_db(&acct)?;
         let cache = PersistentCache::new(&acct, params)?;
         let stats = DecryptRequest::new()
             .all()
             .execute_with_progress(&cache, decrypt_progress_callback)?;
         print_cache_stats(&stats);
+        let db = match wx_context::open_encrypted_db(&acct) {
+            Ok(db) => db,
+            Err(wx_context::ContextError::Db(wx_db::DbError::EncryptionKey(_)))
+                if acct.raw_key.is_none() =>
+            {
+                wx_db::WechatDb::open(cache.decrypted_root())?
+            }
+            Err(err) => return Err(err.into()),
+        };
         (db, Some(cache))
     } else {
         let cache = PersistentCache::new(&acct, params)?;

@@ -17,7 +17,18 @@ pub async fn cmd_server(action: ServerAction) -> Result<(), Box<dyn std::error::
     }
 }
 
-async fn cmd_server_worker(args: ServerWorkerArgs) -> Result<(), Box<dyn std::error::Error>> {
+async fn cmd_server_worker(mut args: ServerWorkerArgs) -> Result<(), Box<dyn std::error::Error>> {
+    if args.key.is_none() {
+        args.key = std::env::var("WX_CLI_WORKER_KEY")
+            .ok()
+            .filter(|v| !v.is_empty());
+    }
+    if args.token.is_none() {
+        args.token = std::env::var("WX_CLI_WORKER_TOKEN")
+            .ok()
+            .filter(|v| !v.is_empty());
+    }
+
     let ap = match args.runtime_root.clone() {
         Some(root) => wx_paths::AppPaths::with_runtime_root(root)?,
         None => wx_paths::AppPaths::new()?,

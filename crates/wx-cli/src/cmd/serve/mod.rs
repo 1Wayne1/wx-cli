@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use lru::LruCache;
+#[cfg(unix)]
 use tokio::signal::unix::SignalKind;
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_util::sync::CancellationToken;
@@ -81,44 +82,70 @@ pub async fn cmd_serve(
         t.elapsed().as_secs_f64() * 1000.0
     );
 
-    // 2 & 3. Open DB — direct encrypted or decrypt+cache depending on raw_key
-    let direct_mode = acct.raw_key.is_some();
-    let (db, cache): (wx_db::WechatDb, Option<PersistentCache>) = if direct_mode {
-        let t = Instant::now();
-        eprintln!("Direct encrypted open with pool (SQLCipher)");
-        let db = wx_context::open_encrypted_db_with_pool(&acct)?;
-        eprintln!(
-            "server/timing: db_open_encrypted_with_pool {:.0}ms",
-            t.elapsed().as_secs_f64() * 1000.0
-        );
-        (db, None)
-    } else {
-        let t = Instant::now();
-        let cache = PersistentCache::new(&acct, params)?;
-        let stats = DecryptRequest::new()
-            .all()
-            .execute_with_progress(&cache, crate::util::decrypt_progress_callback)?;
-        print_cache_stats(&stats);
-        eprintln!(
-            "server/timing: decrypt {:.0}ms",
-            t.elapsed().as_secs_f64() * 1000.0
-        );
+    // 2 & 3. Open DB — direct encrypted (raw_key or enc_keys) or decrypt+cache fallback
+    let (db, cache, direct_mode): (wx_db::WechatDb, Option<PersistentCache>, bool) =
+        if acct.can_direct_open() {
+            let t = Instant::now();
+            match wx_context::open_encrypted_db_with_pool(&acct) {
+                Ok(db) => {
+                    eprintln!("Direct encrypted open with pool (SQLCipher)");
+                    eprintln!(
+                        "server/timing: db_open_encrypted_with_pool {:.0}ms",
+                        t.elapsed().as_secs_f64() * 1000.0
+                    );
+                    (db, None, true)
+                }
+                Err(wx_context::ContextError::Db(wx_db::DbError::EncryptionKey(_)))
+                    if acct.raw_key.is_none() =>
+                {
+                    let t = Instant::now();
+                    let cache = PersistentCache::new(&acct, params)?;
+                    let stats = DecryptRequest::new()
+                        .all()
+                        .execute_with_progress(&cache, crate::util::decrypt_progress_callback)?;
+                    print_cache_stats(&stats);
+                    eprintln!(
+                        "server/timing: decrypt {:.0}ms",
+                        t.elapsed().as_secs_f64() * 1000.0
+                    );
+                    let db = wx_db::WechatDb::open_with_pool(
+                        cache.decrypted_root(),
+                        register_mm_fts_tokenizer,
+                    )?;
+                    if let Err(e) = write_shard_metadata_sidecar(&db, cache.decrypted_root()) {
+                        eprintln!("warn: failed to write shard metadata sidecar: {e}");
+                    }
+                    (db, Some(cache), false)
+                }
+                Err(err) => return Err(err.into()),
+            }
+        } else {
+            let t = Instant::now();
+            let cache = PersistentCache::new(&acct, params)?;
+            let stats = DecryptRequest::new()
+                .all()
+                .execute_with_progress(&cache, crate::util::decrypt_progress_callback)?;
+            print_cache_stats(&stats);
+            eprintln!(
+                "server/timing: decrypt {:.0}ms",
+                t.elapsed().as_secs_f64() * 1000.0
+            );
 
-        let t = Instant::now();
-        let db =
-            wx_db::WechatDb::open_with_pool(cache.decrypted_root(), register_mm_fts_tokenizer)?;
-        eprintln!(
-            "server/timing: db_open_with_pool {:.0}ms",
-            t.elapsed().as_secs_f64() * 1000.0
-        );
+            let t = Instant::now();
+            let db =
+                wx_db::WechatDb::open_with_pool(cache.decrypted_root(), register_mm_fts_tokenizer)?;
+            eprintln!(
+                "server/timing: db_open_with_pool {:.0}ms",
+                t.elapsed().as_secs_f64() * 1000.0
+            );
 
-        // Write shard metadata sidecar for future routing
-        if let Err(e) = write_shard_metadata_sidecar(&db, cache.decrypted_root()) {
-            eprintln!("warn: failed to write shard metadata sidecar: {e}");
-        }
+            // Write shard metadata sidecar for future routing
+            if let Err(e) = write_shard_metadata_sidecar(&db, cache.decrypted_root()) {
+                eprintln!("warn: failed to write shard metadata sidecar: {e}");
+            }
 
-        (db, Some(cache))
-    };
+            (db, Some(cache), false)
+        };
 
     // 3b. Open independent FTS connection (outside WechatDb Mutex)
     let fts_conn = db.message_fts_path.as_deref().and_then(|fts_path| {
@@ -238,7 +265,7 @@ pub async fn cmd_serve(
         poll_interval: Duration::from_millis(poll_ms),
         channel_capacity: 1000,
         raw_key: acct.raw_key,
-        encrypted_root: if acct.raw_key.is_some() {
+        encrypted_root: if direct_mode {
             Some(acct.data_dir.join("db_storage"))
         } else {
             None
@@ -278,7 +305,11 @@ pub async fn cmd_serve(
         video_dir,
         hardlink_db_path,
         hardlink_db_conn,
-        raw_key: acct.raw_key,
+        db_key: if direct_mode {
+            Some(acct.key_material.clone())
+        } else {
+            None
+        },
         dat_decrypt,
         voice_cache: Arc::new(std::sync::Mutex::new(LruCache::new(
             NonZeroUsize::new(256).unwrap(),
@@ -481,17 +512,24 @@ pub async fn cmd_serve(
         let _ = refresh_handle.await;
     });
 
-    // Signal handler: cancel the shutdown token on SIGTERM or SIGINT
+    // Signal handler: cancel the shutdown token on termination signal
     let shutdown_signal = shutdown.clone();
     axum::serve(listener, router)
         .with_graceful_shutdown(async move {
-            let mut sigterm = tokio::signal::unix::signal(SignalKind::terminate())
-                .expect("failed to register SIGTERM handler");
-            let mut sigint = tokio::signal::unix::signal(SignalKind::interrupt())
-                .expect("failed to register SIGINT handler");
-            tokio::select! {
-                _ = sigterm.recv() => {},
-                _ = sigint.recv() => {},
+            #[cfg(unix)]
+            {
+                let mut sigterm = tokio::signal::unix::signal(SignalKind::terminate())
+                    .expect("failed to register SIGTERM handler");
+                let mut sigint = tokio::signal::unix::signal(SignalKind::interrupt())
+                    .expect("failed to register SIGINT handler");
+                tokio::select! {
+                    _ = sigterm.recv() => {},
+                    _ = sigint.recv() => {},
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = tokio::signal::ctrl_c().await;
             }
             eprintln!("\nShutting down...");
             shutdown_signal.cancel();

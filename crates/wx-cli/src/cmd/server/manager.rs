@@ -289,8 +289,10 @@ fn spawn_worker(
 
     command.arg("--worker-id").arg(worker_id);
 
+    // Pass sensitive key/token via environment rather than CLI arguments so
+    // they are not exposed in process listings (`ps` / Process Explorer).
     if let Some(key) = &config.key {
-        command.arg("--key").arg(key);
+        command.env("WX_CLI_WORKER_KEY", key);
     }
     if let Some(data_dir) = &config.data_dir {
         command.arg("--data-dir").arg(data_dir);
@@ -308,13 +310,20 @@ fn spawn_worker(
     command.arg("--host").arg(&config.host);
     command.arg("--port").arg(config.port.to_string());
     if let Some(token) = &config.token {
-        command.arg("--token").arg(token);
+        command.env("WX_CLI_WORKER_TOKEN", token);
     }
 
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, DETACHED_PROCESS};
+        command.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
     }
 
     Ok(command.spawn()?)

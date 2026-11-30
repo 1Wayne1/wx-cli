@@ -28,6 +28,18 @@ pub struct ResolveParams<'a> {
 }
 
 impl AccountContext {
+    /// Returns true if this account holds key material capable of direct encrypted
+    /// SQLCipher opening (`RawKey`, `EncKey`, or non-empty `EncKeys`).
+    pub fn can_direct_open(&self) -> bool {
+        if self.raw_key.is_some() {
+            return true;
+        }
+        match &self.key_material {
+            KeyMaterial::RawKey(_) | KeyMaterial::EncKey { .. } => true,
+            KeyMaterial::EncKeys(pairs) => !pairs.is_empty(),
+        }
+    }
+
     pub fn resolve(params: &ResolveParams<'_>) -> Result<Self, ContextError> {
         let (account_id, base_wxid, data_dir, detection_note) = Self::resolve_account(params)?;
         let (key_material, raw_key, writeback_enabled) =
@@ -364,6 +376,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn resolve_key_raw_key_populated_when_data_key_exists() {
         // Test the KeyStore path: when data_key exists in store,
         // resolve_key(None, ...) should return raw_key = Some(...) and writeback_enabled = true.
@@ -518,5 +531,37 @@ enc_keys = []
         assert_eq!(base_wxid, "testuser001_1662");
         assert_eq!(resolved_dir, dir);
         assert_eq!(note, None);
+    }
+
+    #[test]
+    fn can_direct_open_supports_raw_key_and_enc_keys() {
+        let base = |km: KeyMaterial, raw: Option<[u8; 32]>| AccountContext {
+            account_id: "wxid_test".into(),
+            base_wxid: "wxid_test".into(),
+            data_dir: PathBuf::from("/tmp/wxid_test"),
+            key_material: km,
+            raw_key: raw,
+            writeback_enabled: true,
+            detection_note: None,
+        };
+
+        assert!(base(KeyMaterial::RawKey([1u8; 32]), Some([1u8; 32])).can_direct_open());
+        assert!(base(
+            KeyMaterial::EncKey {
+                key: [2u8; 32],
+                salt: [3u8; 16],
+            },
+            None
+        )
+        .can_direct_open());
+        assert!(base(
+            KeyMaterial::EncKeys(vec![EncKeyPair {
+                key: [2u8; 32],
+                salt: [3u8; 16],
+            }]),
+            None
+        )
+        .can_direct_open());
+        assert!(!base(KeyMaterial::EncKeys(vec![]), None).can_direct_open());
     }
 }

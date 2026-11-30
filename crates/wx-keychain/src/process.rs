@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::process::Command;
 
 use crate::error::KeychainError;
@@ -94,10 +95,55 @@ pub fn extract_base_wxid_for_account_dir_under_root(
     )
 }
 
-/// Find a running WeChat process PID and validate its version.
+/// Decode Windows `HKCU\Software\Tencent\Weixin\Version` DWORD to dotted version string.
 ///
-/// Uses `pgrep` to find the PID and checks the installed WeChat version.
-/// Does NOT use `lsof` — suitable for commands that only need PID + version.
+/// Example: `0xf254186b` -> `"4.1.8.107"`, `0xf2541f35` -> `"4.1.15.53"`, `0xf2642035` -> `"4.2.0.53"`.
+pub fn decode_windows_wechat_version(raw: u32) -> Option<String> {
+    if raw == 0 {
+        return None;
+    }
+    let major = (raw >> 16) & 0xF;
+    let minor = (raw >> 12) & 0xF;
+    let patch = (raw >> 8) & 0xF;
+    let build = raw & 0xFF;
+    if major == 0 {
+        return None;
+    }
+    Some(format!("{major}.{minor}.{patch}.{build}"))
+}
+
+/// Extract a Windows data root path from an `xwechat/config/*.ini` file.
+///
+/// Handles plain single-line paths (e.g. `D:\WeChatData\xwechat_files`) as well as
+/// `key=value` entries containing a Windows drive path (`X:\...` or `X:/...`).
+pub fn extract_path_from_xwechat_config(content: &str) -> Option<PathBuf> {
+    for raw_line in content.lines() {
+        let line = raw_line.trim().trim_matches('"').trim_matches('\'');
+        if line.is_empty()
+            || line.starts_with('#')
+            || line.starts_with(';')
+            || line.starts_with('[')
+        {
+            continue;
+        }
+        let candidate = match line.split_once('=') {
+            Some((_, rhs)) => rhs.trim().trim_matches('"').trim_matches('\''),
+            None => line,
+        };
+        let bytes = candidate.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes[2] == b'\\' || bytes[2] == b'/')
+        {
+            return Some(PathBuf::from(candidate));
+        }
+    }
+    None
+}
+
+/// Find a running WeChat process PID and validate its version.
+#[cfg(target_os = "macos")]
 pub fn find_wechat_pid() -> Result<(u32, String), KeychainError> {
     let pgrep_output = Command::new("pgrep").args(["-x", "WeChat"]).output()?;
 
@@ -121,6 +167,24 @@ pub fn find_wechat_pid() -> Result<(u32, String), KeychainError> {
     Ok((pid, version))
 }
 
+#[cfg(target_os = "windows")]
+pub fn find_wechat_pid() -> Result<(u32, String), KeychainError> {
+    crate::process_windows::find_wechat_pid()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub fn find_wechat_pid() -> Result<(u32, String), KeychainError> {
+    Err(KeychainError::Other(
+        "WeChat process detection is not supported on this platform".into(),
+    ))
+}
+
+/// Enumerate all running WeChat PIDs (Windows `Weixin.exe` may spawn multiple processes).
+#[cfg(target_os = "windows")]
+pub fn find_wechat_pids() -> Result<Vec<u32>, KeychainError> {
+    crate::process_windows::find_wechat_pids()
+}
+
 /// Ensure the installed WeChat version matches the supported target.
 pub fn ensure_supported_wechat_version() -> Result<String, KeychainError> {
     let version = get_wechat_version()?;
@@ -130,7 +194,8 @@ pub fn ensure_supported_wechat_version() -> Result<String, KeychainError> {
     Ok(version)
 }
 
-/// Get WeChat version from the application bundle.
+/// Get WeChat version from the installed application.
+#[cfg(target_os = "macos")]
 fn get_wechat_version() -> Result<String, KeychainError> {
     let output = Command::new("defaults")
         .args([
@@ -149,6 +214,18 @@ fn get_wechat_version() -> Result<String, KeychainError> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
+#[cfg(target_os = "windows")]
+fn get_wechat_version() -> Result<String, KeychainError> {
+    crate::process_windows::get_wechat_version()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn get_wechat_version() -> Result<String, KeychainError> {
+    Err(KeychainError::Other(
+        "WeChat version detection is not supported on this platform".into(),
+    ))
+}
+
 /// Shared config directory resolved by `AppPaths`.
 pub fn config_dir() -> Result<PathBuf, KeychainError> {
     let ap = wx_paths::AppPaths::new().map_err(|e| KeychainError::Other(e.to_string()))?;
@@ -156,11 +233,23 @@ pub fn config_dir() -> Result<PathBuf, KeychainError> {
 }
 
 /// Default xwechat_files base path.
+#[cfg(target_os = "macos")]
 fn default_xwechat_files_base() -> Result<PathBuf, KeychainError> {
     let ap = wx_paths::AppPaths::new().map_err(|e| KeychainError::Other(e.to_string()))?;
     Ok(ap
         .home()
         .join("Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files"))
+}
+
+#[cfg(target_os = "windows")]
+fn default_xwechat_files_base() -> Result<PathBuf, KeychainError> {
+    crate::process_windows::default_xwechat_files_base()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn default_xwechat_files_base() -> Result<PathBuf, KeychainError> {
+    let ap = wx_paths::AppPaths::new().map_err(|e| KeychainError::Other(e.to_string()))?;
+    Ok(ap.home().join("Documents/xwechat_files"))
 }
 
 /// Detect account directories from the filesystem (without WeChat running).
@@ -203,15 +292,26 @@ pub fn is_xwechat_files_root(path: &Path) -> bool {
     path.join("all_users").is_dir()
 }
 
-/// Check whether WeChat is currently running via pgrep.
+/// Check whether WeChat is currently running.
 ///
 /// Unlike `find_wechat_pid()`, this does NOT perform version validation,
 /// so it won't block commands (sessions, query, etc.) that don't depend on version.
+#[cfg(target_os = "macos")]
 fn is_wechat_running() -> bool {
     Command::new("pgrep")
         .args(["-x", "WeChat"])
         .output()
         .is_ok_and(|o| o.status.success())
+}
+
+#[cfg(target_os = "windows")]
+fn is_wechat_running() -> bool {
+    crate::process_windows::is_wechat_running()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn is_wechat_running() -> bool {
+    false
 }
 
 /// Detect the currently active WeChat account.
@@ -496,5 +596,35 @@ mod tests {
             format!("{}", DetectionSource::LoginKeyInfoMtime),
             "login-key-info-mtime"
         );
+    }
+
+    #[test]
+    fn test_decode_windows_wechat_version() {
+        assert_eq!(
+            decode_windows_wechat_version(0xf254_186b).as_deref(),
+            Some("4.1.8.107")
+        );
+        assert_eq!(
+            decode_windows_wechat_version(0xf254_1f35).as_deref(),
+            Some("4.1.15.53")
+        );
+        assert_eq!(
+            decode_windows_wechat_version(0xf264_2035).as_deref(),
+            Some("4.2.0.53")
+        );
+        assert_eq!(decode_windows_wechat_version(0), None);
+    }
+
+    #[test]
+    fn test_extract_path_from_xwechat_config() {
+        assert_eq!(
+            extract_path_from_xwechat_config("D:\\WeChatData\\xwechat_files\r\n"),
+            Some(PathBuf::from("D:\\WeChatData\\xwechat_files"))
+        );
+        assert_eq!(
+            extract_path_from_xwechat_config("[General]\npath=E:/WeChat/xwechat_files\n"),
+            Some(PathBuf::from("E:/WeChat/xwechat_files"))
+        );
+        assert_eq!(extract_path_from_xwechat_config("MyDocument:"), None);
     }
 }

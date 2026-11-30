@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use std::process::{Command, Output, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};

@@ -192,10 +192,9 @@ fn stale_runtime_state_is_reported_and_recovered() {
     assert_runtime_success(&run, &runtime_root);
 
     let status = server_status_json(&runtime_root);
-    let pid = status["pid"].as_u64().expect("pid in status") as i32;
-    let kill_result = unsafe { libc::kill(pid, libc::SIGKILL) };
-    assert_eq!(kill_result, 0, "kill stale pid");
-    wait_for_pid_exit(pid as u32);
+    let pid = status["pid"].as_u64().expect("pid in status") as u32;
+    force_kill_pid(pid);
+    wait_for_pid_exit(pid);
 
     let stale = server_status_json(&runtime_root);
     assert_eq!(stale["status"], "stale");
@@ -352,11 +351,54 @@ fn assert_runtime_success(output: &std::process::Output, runtime_root: &Path) {
     panic!("{output:?}\nworker stderr log:\n{log}");
 }
 
+#[cfg(unix)]
+fn force_kill_pid(pid: u32) {
+    let kill_result = unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    assert_eq!(kill_result, 0, "kill stale pid");
+}
+
+#[cfg(target_os = "windows")]
+fn force_kill_pid(pid: u32) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+
+    unsafe {
+        let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        assert!(!handle.is_null(), "open stale pid for terminate");
+        let ok = TerminateProcess(handle, 1);
+        CloseHandle(handle);
+        assert_ne!(ok, 0, "terminate stale pid");
+    }
+}
+
+#[cfg(unix)]
+fn test_pid_is_alive(pid: u32) -> bool {
+    unsafe { libc::kill(pid as i32, 0) == 0 }
+}
+
+#[cfg(target_os = "windows")]
+fn test_pid_is_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return false;
+        }
+        let mut code: u32 = 0;
+        let ok = GetExitCodeProcess(handle, &mut code);
+        CloseHandle(handle);
+        ok != 0 && code == STILL_ACTIVE as u32
+    }
+}
+
 fn wait_for_pid_exit(pid: u32) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
-        let alive = unsafe { libc::kill(pid as i32, 0) == 0 };
-        if !alive {
+        if !test_pid_is_alive(pid) {
             return;
         }
         thread::sleep(Duration::from_millis(50));

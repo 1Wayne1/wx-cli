@@ -26,7 +26,7 @@ pub fn scan_chunk(buf: &[u8]) -> Vec<FoundKey> {
 
     let mut i = 0;
     while i + 1 < buf.len() {
-        if buf[i] != b'x' || buf[i + 1] != b'\'' {
+        if (buf[i] != b'x' && buf[i] != b'X') || buf[i + 1] != b'\'' {
             i += 1;
             continue;
         }

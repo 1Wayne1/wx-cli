@@ -9,44 +9,62 @@ type OpenDbAllResult = (
     Option<DecryptStats>,
 );
 
-/// Open a WechatDb: direct encrypted open if raw_key available, else decrypt+cache (core only).
+/// Open a WechatDb: direct encrypted open if raw_key or enc_keys available, else decrypt+cache (core only).
 pub fn open_db_core(
     acct: &AccountContext,
     progress: impl Fn(wx_context::DecryptProgress) + Send + Sync,
 ) -> Result<(wx_db::WechatDb, Option<DecryptStats>), Box<dyn std::error::Error>> {
-    if acct.raw_key.is_some() {
-        eprintln!("Direct encrypted open (SQLCipher)");
-        let db = wx_context::open_encrypted_db_core(acct)?;
-        Ok((db, None))
-    } else {
-        let params = &wx_decrypt::MACOS_4_1_7_31;
-        let cache = PersistentCache::new(acct, params)?;
-        let stats = DecryptRequest::new()
-            .core()
-            .execute_with_progress(&cache, progress)?;
-        let db = wx_db::WechatDb::open_core(cache.decrypted_root())?;
-        Ok((db, Some(stats)))
+    if acct.can_direct_open() {
+        match wx_context::open_encrypted_db_core(acct) {
+            Ok(db) => {
+                eprintln!("Direct encrypted open (SQLCipher)");
+                return Ok((db, None));
+            }
+            Err(wx_context::ContextError::Db(wx_db::DbError::EncryptionKey(_)))
+                if acct.raw_key.is_none() =>
+            {
+                // Fall back to decrypt+cache if enc_keys don't cover all required core DBs.
+            }
+            Err(err) => return Err(err.into()),
+        }
     }
+
+    let params = &wx_decrypt::MACOS_4_1_7_31;
+    let cache = PersistentCache::new(acct, params)?;
+    let stats = DecryptRequest::new()
+        .core()
+        .execute_with_progress(&cache, progress)?;
+    let db = wx_db::WechatDb::open_core(cache.decrypted_root())?;
+    Ok((db, Some(stats)))
 }
 
-/// Open a WechatDb: direct encrypted open if raw_key available, else decrypt+cache (all DBs).
+/// Open a WechatDb: direct encrypted open if raw_key or enc_keys available, else decrypt+cache (all DBs).
 pub fn open_db_all(
     acct: &AccountContext,
     progress: impl Fn(wx_context::DecryptProgress) + Send + Sync,
 ) -> Result<OpenDbAllResult, Box<dyn std::error::Error>> {
-    if acct.raw_key.is_some() {
-        eprintln!("Direct encrypted open (SQLCipher)");
-        let db = wx_context::open_encrypted_db(acct)?;
-        Ok((db, None, None))
-    } else {
-        let params = &wx_decrypt::MACOS_4_1_7_31;
-        let cache = PersistentCache::new(acct, params)?;
-        let stats = DecryptRequest::new()
-            .all()
-            .execute_with_progress(&cache, progress)?;
-        let db = wx_db::WechatDb::open(cache.decrypted_root())?;
-        Ok((db, Some(cache), Some(stats)))
+    if acct.can_direct_open() {
+        match wx_context::open_encrypted_db(acct) {
+            Ok(db) => {
+                eprintln!("Direct encrypted open (SQLCipher)");
+                return Ok((db, None, None));
+            }
+            Err(wx_context::ContextError::Db(wx_db::DbError::EncryptionKey(_)))
+                if acct.raw_key.is_none() =>
+            {
+                // Fall back to decrypt+cache if enc_keys don't cover all required DBs.
+            }
+            Err(err) => return Err(err.into()),
+        }
     }
+
+    let params = &wx_decrypt::MACOS_4_1_7_31;
+    let cache = PersistentCache::new(acct, params)?;
+    let stats = DecryptRequest::new()
+        .all()
+        .execute_with_progress(&cache, progress)?;
+    let db = wx_db::WechatDb::open(cache.decrypted_root())?;
+    Ok((db, Some(cache), Some(stats)))
 }
 
 /// Print the account detection note (if any) to stderr.

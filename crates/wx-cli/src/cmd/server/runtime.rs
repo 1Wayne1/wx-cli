@@ -1,6 +1,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -105,6 +106,7 @@ pub fn remove_runtime_state(ap: &AppPaths) -> Result<(), Box<dyn std::error::Err
     }
 }
 
+#[cfg(unix)]
 pub fn pid_is_running(pid: u32) -> bool {
     let result = unsafe { libc::kill(pid as i32, 0) };
     if result == 0 {
@@ -113,12 +115,80 @@ pub fn pid_is_running(pid: u32) -> bool {
     std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
+#[cfg(target_os = "windows")]
+pub fn pid_is_running(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return false;
+        }
+        let mut exit_code: u32 = 0;
+        let ok = GetExitCodeProcess(handle, &mut exit_code);
+        CloseHandle(handle);
+        ok != 0 && exit_code == STILL_ACTIVE as u32
+    }
+}
+
+#[cfg(not(any(unix, target_os = "windows")))]
+pub fn pid_is_running(_pid: u32) -> bool {
+    false
+}
+
+#[cfg(unix)]
 pub fn pid_matches_managed_worker(pid: u32, worker_id: &str) -> bool {
     process_command_line(pid)
         .map(|command| command.contains("server _worker") && command.contains(worker_id))
         .unwrap_or(false)
 }
 
+#[cfg(target_os = "windows")]
+pub fn pid_matches_managed_worker(pid: u32, _worker_id: &str) -> bool {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    let Ok(current_exe) = std::env::current_exe() else {
+        return false;
+    };
+
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return false;
+        }
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len);
+        CloseHandle(handle);
+        if ok == 0 || len == 0 {
+            return false;
+        }
+        let exe_path = PathBuf::from(OsString::from_wide(&buf[..len as usize]));
+        exe_path == current_exe
+            || exe_path
+                .file_name()
+                .zip(current_exe.file_name())
+                .is_some_and(|(a, b)| {
+                    a.to_string_lossy()
+                        .eq_ignore_ascii_case(&b.to_string_lossy())
+                })
+    }
+}
+
+#[cfg(not(any(unix, target_os = "windows")))]
+pub fn pid_matches_managed_worker(_pid: u32, _worker_id: &str) -> bool {
+    false
+}
+
+#[cfg(unix)]
 pub fn terminate_pid(pid: u32) -> Result<(), Box<dyn std::error::Error>> {
     let result = unsafe { libc::kill(pid as i32, libc::SIGTERM) };
     if result == 0 {
@@ -128,6 +198,33 @@ pub fn terminate_pid(pid: u32) -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
+#[cfg(target_os = "windows")]
+pub fn terminate_pid(pid: u32) -> Result<(), Box<dyn std::error::Error>> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+
+    unsafe {
+        let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        if handle.is_null() {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        let ok = TerminateProcess(handle, 0);
+        let err = std::io::Error::last_os_error();
+        CloseHandle(handle);
+        if ok != 0 {
+            Ok(())
+        } else {
+            Err(err.into())
+        }
+    }
+}
+
+#[cfg(not(any(unix, target_os = "windows")))]
+pub fn terminate_pid(_pid: u32) -> Result<(), Box<dyn std::error::Error>> {
+    Err("process termination is not supported on this platform".into())
+}
+
+#[cfg(unix)]
 fn process_command_line(pid: u32) -> Option<String> {
     let output = Command::new("ps")
         .args(["-o", "command=", "-p", &pid.to_string()])

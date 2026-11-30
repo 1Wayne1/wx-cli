@@ -1,7 +1,9 @@
+#[cfg(target_os = "macos")]
 use std::time::Duration;
 
 use crate::util::{lookup_or_resolve_nickname, parse_hex_key_32};
 
+#[cfg(target_os = "macos")]
 pub async fn cmd_key_extract(timeout_secs: u64) -> Result<(), Box<dyn std::error::Error>> {
     eprintln!("Running pre-flight checks...");
     wx_keychain::preflight_checks()?;
@@ -69,6 +71,17 @@ pub async fn cmd_key_extract(timeout_secs: u64) -> Result<(), Box<dyn std::error
     Ok(())
 }
 
+#[cfg(target_os = "windows")]
+pub async fn cmd_key_extract(_timeout_secs: u64) -> Result<(), Box<dyn std::error::Error>> {
+    eprintln!("Windows key extraction uses read-only Weixin.exe memory scanning (no restart or binary tampering).");
+    cmd_key_scan()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub async fn cmd_key_extract(_timeout_secs: u64) -> Result<(), Box<dyn std::error::Error>> {
+    Err("key extract is only supported on macOS and Windows".into())
+}
+
 #[cfg(target_os = "macos")]
 pub fn cmd_key_scan() -> Result<(), Box<dyn std::error::Error>> {
     // SIP check — task_for_pid fails with kern_return=5 when SIP is enabled,
@@ -100,13 +113,50 @@ pub fn cmd_key_scan() -> Result<(), Box<dyn std::error::Error>> {
     // Scan process memory.
     eprintln!("Scanning WeChat process memory...");
     let results = wx_keychain::capture_key_mach(pid, &accounts, &wx_decrypt::MACOS_4_1_7_31)?;
+    persist_scanned_results(&results, &version)
+}
 
-    // Count total pairs across all results
+#[cfg(target_os = "windows")]
+pub fn cmd_key_scan() -> Result<(), Box<dyn std::error::Error>> {
+    let pids = wx_keychain::find_wechat_pids()?;
+    let version = wx_keychain::ensure_supported_wechat_version()?;
+    eprintln!(
+        "Found {} Weixin.exe process(es) (primary PID {}, v{})",
+        pids.len(),
+        pids[0],
+        version
+    );
+
+    let accounts = wx_keychain::find_account_dirs()?;
+    if accounts.is_empty() {
+        return Err("no WeChat account directories found".into());
+    }
+    eprintln!(
+        "Found {} account director{}",
+        accounts.len(),
+        if accounts.len() == 1 { "y" } else { "ies" }
+    );
+
+    eprintln!("Scanning Weixin.exe memory (read-only)...");
+    let results = wx_keychain::capture_key_windows(&pids, &accounts, &wx_decrypt::MACOS_4_1_7_31)?;
+    persist_scanned_results(&results, &version)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub fn cmd_key_scan() -> Result<(), Box<dyn std::error::Error>> {
+    Err("key scan is only supported on macOS and Windows".into())
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn persist_scanned_results(
+    results: &[wx_keychain::MachCaptureResult],
+    version: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     let total_pairs: usize = results
         .iter()
         .map(|r| match &r.key_material {
             wx_decrypt::KeyMaterial::EncKeys(pairs) => pairs.len(),
-            _ => unreachable!("capture_key_mach always returns EncKeys"),
+            _ => unreachable!("memory scan always returns EncKeys"),
         })
         .sum();
     eprintln!(
@@ -117,9 +167,8 @@ pub fn cmd_key_scan() -> Result<(), Box<dyn std::error::Error>> {
         if results.len() == 1 { "" } else { "s" },
     );
 
-    // Store results.
     let mut store = wx_keychain::KeyStore::load_default()?;
-    for r in &results {
+    for r in results {
         let matched = &r.matched_account;
 
         let nickname =
@@ -134,13 +183,13 @@ pub fn cmd_key_scan() -> Result<(), Box<dyn std::error::Error>> {
 
         let pairs = match &r.key_material {
             wx_decrypt::KeyMaterial::EncKeys(pairs) => pairs,
-            _ => unreachable!("capture_key_mach always returns EncKeys"),
+            _ => unreachable!("memory scan always returns EncKeys"),
         };
 
         store.set_enc_keys(
             &matched.account_id,
             pairs,
-            &version,
+            version,
             nickname.clone(),
             Some(matched.base_wxid.clone()),
         );
@@ -169,11 +218,6 @@ pub fn cmd_key_scan() -> Result<(), Box<dyn std::error::Error>> {
     eprintln!("Keys saved to {:?}", wx_keychain::KeyStore::default_path()?);
 
     Ok(())
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn cmd_key_scan() -> Result<(), Box<dyn std::error::Error>> {
-    Err("key scan is only supported on macOS".into())
 }
 
 pub fn cmd_key_list() -> Result<(), Box<dyn std::error::Error>> {

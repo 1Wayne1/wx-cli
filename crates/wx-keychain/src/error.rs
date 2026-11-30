@@ -43,6 +43,9 @@ pub enum KeychainError {
     #[error("task_for_pid failed for PID {pid} (kern_return={kr}) — ensure SIP is disabled (csrutil disable in Recovery Mode) and run with sudo")]
     TaskForPidFailed { pid: u32, kr: i32 },
 
+    #[error("OpenProcess(PROCESS_VM_READ) failed for PID {pid} (win32 error={code}) — ensure Weixin.exe is running under the same user account")]
+    OpenProcessFailed { pid: u32, code: u32 },
+
     #[error("no valid enc_key found in WeChat process memory")]
     NoKeysFound,
 

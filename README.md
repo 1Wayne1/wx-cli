@@ -2,7 +2,7 @@
 
 > 把微信变成 Agent 能读取、能搜索、能实时订阅的数据源。
 
-wx-cli 直接读取 Mac 上的微信本地数据，让你和 Agent 都能访问自己的聊天记录、联系人、群聊和媒体消息。数据默认留在本机，不需要上传聊天数据库，也不依赖云端导出。
+wx-cli 直接读取 macOS / Windows 上的微信 4.x 本地数据，让你和 Agent 都能访问自己的聊天记录、联系人、群聊和媒体消息。数据默认留在本机，不需要上传聊天数据库，也不篡改微信客户端程序。
 
 ## 它能做什么
 
@@ -37,10 +37,12 @@ wx-cli 提供了最关键的两样东西：完整的历史上下文，以及持�
 
 ## 支持范围
 
-- **平台**：macOS（arm64 / Apple Silicon）
-- **WeChat 版本**：4.1.7 及以上
+- **平台**：macOS（arm64 / Apple Silicon）、Windows 10/11（x64）
+- **WeChat 版本**：4.1.7 及以上（Windows 为 `Weixin.exe` 4.x）
 
 ## 前置条件
+
+### macOS
 
 密钥提取**需要 SIP 关闭**（SIP enabled 时 `task_for_pid` 被内核拒绝，即使 root 也不行），通常不需要 sudo。如果你已有密钥，可以跳过 SIP 要求，直接用 `key set` 手动录入。
 
@@ -49,6 +51,12 @@ wx-cli 提供了最关键的两样东西：完整的历史上下文，以及持�
 1. `sudo DevToolsSecurity -enable`
 2. `sudo dscl . append /Groups/_developer GroupMembership $USER`
 3. `xcode-select --install`（提供 `lldb` 和 `python3`）
+
+### Windows
+
+- 无需关闭系统安全保护，无需篡改或重签名 `Weixin.exe`，也无需 `WriteProcessMemory` / DLL 注入。
+- 运行并登录 Windows 微信 4.x（`Weixin.exe`），在**同一用户会话**下执行 `wx-cli key extract` 或 `wx-cli key scan` 即可通过只读 `ReadProcessMemory` 提取分库密钥（`enc_keys`），并直接通过 SQLCipher 只读打开加密数据库（零明文 SQLite 落盘）。
+- 从源码在 Windows 构建需要 MSVC 工具链及 OpenSSL（推荐 `vcpkg install openssl:x64-windows-static-md`）。
 
 ## 安装
 

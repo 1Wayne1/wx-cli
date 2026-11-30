@@ -63,7 +63,8 @@ pub fn read_uin(data_dir: &Path) -> Result<String, MediaError> {
         extract_account_suffix(data_dir.file_name().and_then(|n| n.to_str()).unwrap_or(""));
 
     // Candidate ilink directories (in priority order)
-    let candidates = [
+    #[allow(unused_mut)]
+    let mut candidates = vec![
         data_dir.join("app_data").join("radium").join("ilink"),
         data_dir
             .join("..")
@@ -72,6 +73,21 @@ pub fn read_uin(data_dir: &Path) -> Result<String, MediaError> {
             .join("radium")
             .join("ilink"),
     ];
+
+    #[cfg(target_os = "windows")]
+    {
+        candidates.push(data_dir.join("..").join("radium").join("ilink"));
+        for env_key in ["APPDATA", "LOCALAPPDATA"] {
+            if let Ok(base) = std::env::var(env_key) {
+                let p = std::path::PathBuf::from(base)
+                    .join("Tencent")
+                    .join("xwechat")
+                    .join("radium")
+                    .join("ilink");
+                candidates.push(p);
+            }
+        }
+    }
 
     for ilink_dir in &candidates {
         if !ilink_dir.is_dir() {

@@ -43,7 +43,7 @@ pub use error::{DbError, ShardWarning};
 pub use fts::{FtsBuildStats, FtsHit, FtsSearchResult};
 pub use model::*;
 pub use native_fts::{load_name2id, FtsHitType, NativeFtsHit, NativeFtsResult};
-pub use open::{open_readonly_connection, WechatDb};
+pub use open::{open_readonly_connection, open_readonly_connection_with_key_material, WechatDb};
 pub use pool::ShardPool;
 pub use xml_extract::extract_quote_fromusr;
 

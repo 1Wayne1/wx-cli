@@ -100,6 +100,11 @@ impl KeyStore {
 
         let tmp_path = path.with_extension("toml.tmp");
         fs::write(&tmp_path, &content)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+        }
         fs::rename(&tmp_path, path).inspect_err(|_| {
             // Clean up the temp file on rename failure.
             let _ = fs::remove_file(&tmp_path);

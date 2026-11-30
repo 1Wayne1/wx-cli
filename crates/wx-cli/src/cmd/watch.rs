@@ -338,7 +338,7 @@ pub async fn cmd_watch(
         poll_interval: Duration::from_millis(poll_ms),
         channel_capacity: 1000,
         raw_key: acct.raw_key,
-        encrypted_root: if acct.raw_key.is_some() {
+        encrypted_root: if acct.can_direct_open() {
             Some(acct.data_dir.join("db_storage"))
         } else {
             None

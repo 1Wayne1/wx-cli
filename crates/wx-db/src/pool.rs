@@ -43,21 +43,40 @@ impl ShardPool {
         fts_init: Option<Arc<FtsInitFn>>,
         sqlcipher_key: Option<SqlcipherKey>,
     ) -> Result<Self, DbError> {
+        let enc_keys_only = sqlcipher_key.as_ref().is_some_and(|k| !k.has_raw_key());
+
         let mut conns = HashMap::with_capacity(shards.len());
         for shard in shards {
-            let conn = crate::open::open_connection(&shard.path, sqlcipher_key.as_ref())?;
-            conns.insert(shard.path.clone(), conn);
+            match crate::open::open_connection(&shard.path, sqlcipher_key.as_ref()) {
+                Ok(conn) => {
+                    conns.insert(shard.path.clone(), conn);
+                }
+                Err(DbError::EncryptionKey(_)) if enc_keys_only => {
+                    // In EncKeys-only mode (e.g. Windows memory scan), shards that were
+                    // never opened in WeChat may not have a scanned enc_key yet. Skip
+                    // them instead of aborting pool startup for the remaining shards.
+                }
+                Err(err) => return Err(err),
+            }
         }
 
         let fts_conn = match (fts_path, &fts_init) {
             (Some(path), Some(init)) => {
-                let conn = crate::open::open_connection(path, sqlcipher_key.as_ref())?;
-                init(&conn).map_err(DbError::FtsInit)?;
-                Some(conn)
+                match crate::open::open_connection(path, sqlcipher_key.as_ref()) {
+                    Ok(conn) => {
+                        init(&conn).map_err(DbError::FtsInit)?;
+                        Some(conn)
+                    }
+                    Err(DbError::EncryptionKey(_)) if enc_keys_only => None,
+                    Err(err) => return Err(err),
+                }
             }
             (Some(path), None) => {
-                let conn = crate::open::open_connection(path, sqlcipher_key.as_ref())?;
-                Some(conn)
+                match crate::open::open_connection(path, sqlcipher_key.as_ref()) {
+                    Ok(conn) => Some(conn),
+                    Err(DbError::EncryptionKey(_)) if enc_keys_only => None,
+                    Err(err) => return Err(err),
+                }
             }
             _ => None,
         };

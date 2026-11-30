@@ -8,7 +8,10 @@ use axum::http::HeaderValue;
 use axum::response::{IntoResponse, Response};
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
-use wx_db::{open_readonly_connection, Message, MessageContent, MessageQuery, SortOrder, WechatDb};
+use wx_db::{
+    open_readonly_connection_with_key_material, Message, MessageContent, MessageQuery, SortOrder,
+    WechatDb,
+};
 
 use super::error::ServeError;
 use super::state::{AppState, CachedVoicePayload};
@@ -117,7 +120,7 @@ async fn resolve_media(
     let video_dir = state.video_dir.clone();
     let hardlink_db_path = state.hardlink_db_path.clone();
     let hardlink_db_conn = state.hardlink_db_conn.clone();
-    let raw_key = state.raw_key;
+    let db_key = state.db_key.clone();
     let dat_decrypt = state.dat_decrypt.clone();
     let voice_cache = Arc::clone(&state.voice_cache);
     let image_xor_cache = Arc::clone(&state.image_xor_cache);
@@ -168,7 +171,7 @@ async fn resolve_media(
                     media_request.server_id,
                     media_request.format,
                     &db_paths,
-                    raw_key,
+                    db_key.as_ref(),
                     &voice_cache,
                 )
             }
@@ -179,7 +182,7 @@ async fn resolve_media(
                 &video_dir,
                 &hardlink_db_conn,
                 &hardlink_db_path,
-                raw_key,
+                db_key.as_ref(),
             ),
             MessageContent::Video { md5: None } => Err(ServeError::NotFound(format!(
                 "video metadata missing for server_id={}",
@@ -196,7 +199,7 @@ async fn resolve_media(
                 &file_dir,
                 &hardlink_db_conn,
                 &hardlink_db_path,
-                raw_key,
+                db_key.as_ref(),
             ),
             MessageContent::File { md5: None, .. } => Err(ServeError::NotFound(format!(
                 "file metadata missing for server_id={}",
@@ -289,7 +292,7 @@ fn resolve_voice(
     server_id: i64,
     format: MediaFormat,
     db_paths: &[PathBuf],
-    raw_key: Option<[u8; 32]>,
+    db_key: Option<&wx_decrypt::KeyMaterial>,
     voice_cache: &Arc<std::sync::Mutex<lru::LruCache<String, CachedVoicePayload>>>,
 ) -> Result<MediaPayload, ServeError> {
     let cache_key = format!(
@@ -314,7 +317,7 @@ fn resolve_voice(
     let mut first_db_error: Option<String> = None;
 
     for db_path in db_paths {
-        let conn = match open_readonly_connection(db_path, raw_key.as_ref()) {
+        let conn = match open_readonly_connection_with_key_material(db_path, db_key) {
             Ok(conn) => conn,
             Err(err) => {
                 if first_db_error.is_none() {
@@ -378,10 +381,10 @@ fn resolve_video(
     video_dir: &Path,
     hardlink_db_conn: &Arc<std::sync::Mutex<Option<rusqlite::Connection>>>,
     hardlink_db_path: &Path,
-    raw_key: Option<[u8; 32]>,
+    db_key: Option<&wx_decrypt::KeyMaterial>,
 ) -> Result<MediaPayload, ServeError> {
     let mut candidates = Vec::new();
-    match query_hardlink_entries(hardlink_db_conn, hardlink_db_path, raw_key, "video", md5) {
+    match query_hardlink_entries(hardlink_db_conn, hardlink_db_path, db_key, "video", md5) {
         Ok(entries) => {
             if let Some(entry) = entries.first() {
                 candidates.push(
@@ -455,9 +458,9 @@ fn resolve_file(
     file_dir: &Path,
     hardlink_db_conn: &Arc<std::sync::Mutex<Option<rusqlite::Connection>>>,
     hardlink_db_path: &Path,
-    raw_key: Option<[u8; 32]>,
+    db_key: Option<&wx_decrypt::KeyMaterial>,
 ) -> Result<MediaPayload, ServeError> {
-    match query_hardlink_entries(hardlink_db_conn, hardlink_db_path, raw_key, "file", md5) {
+    match query_hardlink_entries(hardlink_db_conn, hardlink_db_path, db_key, "file", md5) {
         Ok(entries) => {
             if let Some(entry) = entries.first() {
                 let candidates = [
@@ -508,7 +511,7 @@ fn resolve_file(
 fn query_hardlink_entries(
     hardlink_db_conn: &Arc<std::sync::Mutex<Option<rusqlite::Connection>>>,
     hardlink_db_path: &Path,
-    raw_key: Option<[u8; 32]>,
+    db_key: Option<&wx_decrypt::KeyMaterial>,
     media_type: &str,
     key: &str,
 ) -> Result<Vec<wx_media::HardlinkEntry>, ServeError> {
@@ -518,7 +521,7 @@ fn query_hardlink_entries(
 
     // Lazily (re)open connection if absent (e.g. after refresh cleared it).
     if guard.is_none() && hardlink_db_path.exists() {
-        match open_readonly_connection(hardlink_db_path, raw_key.as_ref()) {
+        match open_readonly_connection_with_key_material(hardlink_db_path, db_key) {
             Ok(conn) => {
                 eprintln!("server/hardlink: reopened pooled connection");
                 *guard = Some(conn);
@@ -534,7 +537,7 @@ fn query_hardlink_entries(
             .map_err(|e| map_media_lookup_err(key, e))
     } else {
         // Fallback: open a new connection (file may not exist or open failed)
-        let conn = open_readonly_connection(hardlink_db_path, raw_key.as_ref())
+        let conn = open_readonly_connection_with_key_material(hardlink_db_path, db_key)
             .map_err(|e| ServeError::Db(e.to_string()))?;
         wx_media::query_hardlink_with_conn(&conn, media_type, key)
             .map_err(|e| map_media_lookup_err(key, e))

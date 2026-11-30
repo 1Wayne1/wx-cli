@@ -47,9 +47,8 @@ pub fn cmd_status() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn tilde_path(path: &std::path::Path) -> String {
-    if let Ok(home) = std::env::var("HOME") {
-        let home_path = std::path::Path::new(&home);
-        if let Ok(suffix) = path.strip_prefix(home_path) {
+    if let Ok(ap) = wx_paths::AppPaths::new() {
+        if let Ok(suffix) = path.strip_prefix(ap.home()) {
             return format!("~/{}", suffix.display());
         }
     }

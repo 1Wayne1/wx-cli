@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use rusqlite::{Connection, OpenFlags};
 use wx_decrypt::KeyMaterial;
 
 use crate::error::KeychainError;
@@ -74,28 +74,22 @@ fn query_nickname_from_db(
     db_path: &Path,
     base_wxid: &str,
 ) -> Result<Option<String>, KeychainError> {
-    let query = format!(
+    let Ok(conn) = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
+        return Ok(None);
+    };
+
+    let result: Result<Option<String>, _> = conn.query_row(
         "SELECT COALESCE(\
             NULLIF(remark, ''),\
             NULLIF(nick_name, ''),\
             NULLIF(alias, '')\
-        ) FROM contact WHERE username = '{}' LIMIT 1;",
-        base_wxid.replace('\'', "''")
+        ) FROM contact WHERE username = ?1 LIMIT 1",
+        [base_wxid],
+        |row| row.get(0),
     );
 
-    let output = Command::new("sqlite3")
-        .args([db_path.to_str().unwrap_or(""), &query])
-        .output();
-
-    match output {
-        Ok(out) if out.status.success() => {
-            let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if name.is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some(name))
-            }
-        }
+    match result {
+        Ok(Some(name)) if !name.trim().is_empty() => Ok(Some(name.trim().to_string())),
         _ => Ok(None),
     }
 }

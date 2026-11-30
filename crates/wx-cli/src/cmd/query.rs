@@ -158,10 +158,10 @@ fn load_local_query(
     })?;
     print_detection_note(&acct);
 
-    let (db, _cache, _stats) = if acct.raw_key.is_some() {
+    let (db, _cache, _stats) = if acct.can_direct_open() {
         // Direct encrypted open — no shard routing needed
-        let (db, _, stats) = open_db_all(&acct, crate::util::decrypt_progress_callback)?;
-        (db, None::<PersistentCache>, stats)
+        let (db, cache, stats) = open_db_all(&acct, crate::util::decrypt_progress_callback)?;
+        (db, cache, stats)
     } else {
         let params = &wx_decrypt::MACOS_4_1_7_31;
         let cache = PersistentCache::new(&acct, params)?;

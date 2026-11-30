@@ -69,8 +69,8 @@ pub struct AppState {
     pub hardlink_db_path: PathBuf,
     /// Cached connection to `hardlink.db` — lazily opened and cleared on refresh.
     pub hardlink_db_conn: Arc<std::sync::Mutex<Option<Connection>>>,
-    /// Optional raw key for direct encrypted media access.
-    pub raw_key: Option<[u8; 32]>,
+    /// Optional key material (`RawKey`, `EncKey`, or `EncKeys`) for direct encrypted media access.
+    pub db_key: Option<wx_decrypt::KeyMaterial>,
     /// Image `.dat` decryption options shared by media handlers.
     pub dat_decrypt: DatDecryptOptions,
     /// Small in-memory cache for transcoded voice responses, keyed by `server_id:format`.

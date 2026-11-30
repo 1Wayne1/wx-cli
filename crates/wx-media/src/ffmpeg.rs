@@ -18,12 +18,23 @@ static FFMPEG_VALUE: AtomicBool = AtomicBool::new(false);
 static FFPROBE_CACHED: AtomicBool = AtomicBool::new(false);
 static FFPROBE_VALUE: AtomicBool = AtomicBool::new(false);
 
+fn apply_no_window(_cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        _cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+}
+
 /// Check whether ffmpeg is available on the system (result cached after first call).
 pub fn ffmpeg_available() -> bool {
     if FFMPEG_CACHED.load(Ordering::Acquire) {
         return FFMPEG_VALUE.load(Ordering::Acquire);
     }
-    let available = Command::new(ffmpeg_bin())
+    let mut cmd = Command::new(ffmpeg_bin());
+    apply_no_window(&mut cmd);
+    let available = cmd
         .arg("-version")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -40,7 +51,9 @@ pub fn ffprobe_available() -> bool {
     if FFPROBE_CACHED.load(Ordering::Acquire) {
         return FFPROBE_VALUE.load(Ordering::Acquire);
     }
-    let available = Command::new(ffprobe_bin())
+    let mut cmd = Command::new(ffprobe_bin());
+    apply_no_window(&mut cmd);
+    let available = cmd
         .arg("-version")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -63,7 +76,9 @@ fn run_command_with_piped_input(
     input: &[u8],
     args: &[&str],
 ) -> Result<Output, MediaError> {
-    let mut child = Command::new(&bin)
+    let mut cmd = Command::new(&bin);
+    apply_no_window(&mut cmd);
+    let mut child = cmd
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
