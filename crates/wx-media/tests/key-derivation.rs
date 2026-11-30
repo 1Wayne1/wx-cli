@@ -76,6 +76,32 @@ fn read_uin_no_ilink_dir() {
     let tmp = tempfile::tempdir().unwrap();
     let data_dir = tmp.path().join("wxid_test_ab12");
     std::fs::create_dir_all(&data_dir).unwrap();
+
+    // On Windows, read_uin falls back to %APPDATA% / %LOCALAPPDATA% for
+    // Tencent\xwechat\radium\ilink. Isolate them so a real WeChat installation
+    // on a developer machine does not leak into this negative test.
+    #[cfg(target_os = "windows")]
+    let _env_guard = {
+        struct EnvGuard(Vec<(&'static str, Option<std::ffi::OsString>)>);
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                for (k, v) in &self.0 {
+                    match v {
+                        Some(val) => std::env::set_var(k, val),
+                        None => std::env::remove_var(k),
+                    }
+                }
+            }
+        }
+        let saved = ["APPDATA", "LOCALAPPDATA"]
+            .into_iter()
+            .map(|k| (k, std::env::var_os(k)))
+            .collect();
+        std::env::set_var("APPDATA", tmp.path());
+        std::env::set_var("LOCALAPPDATA", tmp.path());
+        EnvGuard(saved)
+    };
+
     assert!(read_uin(&data_dir).is_err());
 }
 

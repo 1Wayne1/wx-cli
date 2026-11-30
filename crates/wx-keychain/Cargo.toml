@@ -7,7 +7,6 @@ edition.workspace = true
 wx-decrypt = { path = "../wx-decrypt" }
 wx-paths = { path = "../wx-paths" }
 tokio = { version = "1", features = ["process", "time", "io-util", "rt-multi-thread", "macros"] }
-regex = "1"
 serde = { version = "1", features = ["derive"] }
 toml = "1.1"
 chrono = { version = "0.4", features = ["serde"] }
@@ -17,6 +16,7 @@ rusqlite = { version = "0.40", features = ["bundled"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 mach2 = "0.6"
+regex = "1"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 dirs = "6"

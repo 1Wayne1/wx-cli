@@ -248,6 +248,45 @@ mod tests {
     }
 
     #[test]
+    fn reopen_fts_picks_up_external_changes() {
+        let tmp = TempDir::new().unwrap();
+        let fts_path = tmp.path().join("message_fts.db");
+
+        {
+            let conn = Connection::open(&fts_path).unwrap();
+            conn.execute_batch("CREATE TABLE marker (id INTEGER)")
+                .unwrap();
+        }
+
+        let fts_init: Arc<FtsInitFn> = Arc::new(|_conn| Ok(()));
+        let mut pool = ShardPool::open(&[], Some(&fts_path), Some(fts_init), None).unwrap();
+        assert!(pool.fts_conn().is_some());
+
+        {
+            let conn = Connection::open(&fts_path).unwrap();
+            conn.execute_batch("CREATE TABLE updated_marker (id INTEGER)")
+                .unwrap();
+        }
+
+        pool.reopen_fts().unwrap();
+        let conn = pool.fts_conn().unwrap();
+        let has_updated: bool = conn
+            .query_row(
+                "SELECT COUNT(*) > 0 FROM sqlite_master WHERE type='table' AND name='updated_marker'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(
+            has_updated,
+            "reopened connection should see updated_marker table"
+        );
+    }
+
+    // Windows SQLite VFS opens files without FILE_SHARE_DELETE, so open DB
+    // files cannot be unlinked while held by the pool.
+    #[cfg(unix)]
+    #[test]
     fn reopen_fts_after_file_deleted() {
         let tmp = TempDir::new().unwrap();
         let fts_path = tmp.path().join("message_fts.db");
@@ -268,6 +307,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn reopen_fts_after_file_replaced() {
         let tmp = TempDir::new().unwrap();

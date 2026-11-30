@@ -280,9 +280,15 @@ fn server_only_fails_when_remote_unavailable() {
 
 #[test]
 fn unavailable_remote_falls_back_to_local() {
-    let (mut command, _home) = command_without_local_account();
+    let (mut command, _home, empty_root) = command_without_local_account();
     let output = command
-        .args(["sessions", "--server-url", "http://127.0.0.1:9"])
+        .args([
+            "sessions",
+            "--server-url",
+            "http://127.0.0.1:9",
+            "--data-dir",
+            empty_root.to_str().expect("utf8 path"),
+        ])
         .output()
         .expect("run sessions fallback");
 
@@ -291,7 +297,7 @@ fn unavailable_remote_falls_back_to_local() {
     assert!(stderr.contains("falling back to local sessions"));
     assert!(!stderr.contains("/api/v1/health"));
     assert!(!stderr.contains("127.0.0.1:9"));
-    assert!(stderr.contains("no account found"));
+    assert!(stderr.contains("no account found"), "stderr: {stderr}");
 }
 
 #[test]
@@ -317,13 +323,15 @@ fn no_server_bypasses_remote_probe() {
         }
     });
 
-    let (mut command, _home) = command_without_local_account();
+    let (mut command, _home, empty_root) = command_without_local_account();
     let output = command
         .args([
             "sessions",
             "--no-server",
             "--server-url",
             &format!("http://{}", addr),
+            "--data-dir",
+            empty_root.to_str().expect("utf8 path"),
         ])
         .output()
         .expect("run sessions no-server");
@@ -359,15 +367,20 @@ fn healthy_server_business_transport_failure_does_not_fall_back() {
     handle.join().unwrap();
 }
 
-fn command_without_local_account() -> (Command, TempDir) {
+fn command_without_local_account() -> (Command, TempDir, std::path::PathBuf) {
     let home = TempDir::new().expect("create isolated home");
+    // Pass an empty xwechat_files root via --data-dir so local discovery never
+    // picks up a real WeChat installation (e.g. via Windows Registry or %APPDATA%)
+    // when running tests on a developer machine.
+    let empty_root = home.path().join("xwechat_files");
+    std::fs::create_dir_all(empty_root.join("all_users")).expect("create empty xwechat_files root");
     let mut command = Command::new(bin());
     command
         .env("HOME", home.path())
         .env_remove("WECHAT_CLI_DATA_DIR")
         .env_remove("WECHAT_CLI_ACCOUNT")
         .env_remove("WECHAT_CLI_KEY");
-    (command, home)
+    (command, home, empty_root)
 }
 
 fn spawn_sequence_server(

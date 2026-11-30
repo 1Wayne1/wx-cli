@@ -1,0 +1,5 @@
+[target.'cfg(all(windows, target_env = "msvc"))']
+# Vendored OpenSSL static libs built by openssl-src reference ossl_static.pdb,
+# which is not shipped alongside libopenssl_sys.rlib, flooding MSVC link output
+# with tens of thousands of harmless LNK4099 warnings across test binaries.
+rustflags = ["-C", "link-arg=/IGNORE:4099"]

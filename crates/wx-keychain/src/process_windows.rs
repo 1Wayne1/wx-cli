@@ -70,7 +70,7 @@ pub fn find_wechat_pids() -> Result<Vec<u32>, KeychainError> {
         return Err(KeychainError::WeChatNotRunning);
     }
 
-    pids.sort_by(|a, b| b.1.cmp(&a.1));
+    pids.sort_by_key(|a| std::cmp::Reverse(a.1));
     Ok(pids.into_iter().map(|(pid, _)| pid).collect())
 }
 

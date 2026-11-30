@@ -15,7 +15,8 @@ fn load_fixture(fixture_name: &str) -> FixtureResult {
         .join("tests/fixtures")
         .join(fixture_name);
     let sql = std::fs::read_to_string(&fixture_path)
-        .unwrap_or_else(|e| panic!("failed to read fixture {}: {}", fixture_path.display(), e));
+        .unwrap_or_else(|e| panic!("failed to read fixture {}: {}", fixture_path.display(), e))
+        .replace("\r\n", "\n");
 
     let conn = Connection::open_in_memory().expect("failed to open in-memory db");
 

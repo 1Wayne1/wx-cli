@@ -158,6 +158,8 @@ fn reopen_all_pooled_picks_up_changes() {
     assert_eq!(result.items.len(), 2);
 }
 
+// Unlinking an open SQLite DB file while keeping its pooled handle alive is POSIX-only.
+#[cfg(unix)]
 #[test]
 fn pooled_query_works_after_shard_file_removed() {
     let dir = create_fixture();

@@ -56,7 +56,11 @@ pub fn save_json<T: Serialize>(path: &Path, value: &T) -> Result<(), Box<dyn std
         fs::create_dir_all(parent)?;
     }
 
-    let temp = path.with_extension("json.tmp");
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("state.json");
+    let temp = path.with_file_name(format!("{file_name}.tmp.{}", std::process::id()));
     fs::write(&temp, serde_json::to_vec_pretty(value)?)?;
     fs::rename(temp, path)?;
     Ok(())
