@@ -17,6 +17,17 @@ pub(crate) fn resolve_real_home() -> Result<PathBuf, PathsError> {
             }
         }
     }
+    #[cfg(target_os = "windows")]
+    {
+        // Respect explicit HOME override (used by tests and portable/Git Bash setups)
+        // when it points to an absolute path, before falling back to Known Folders.
+        if let Ok(home) = std::env::var("HOME") {
+            let path = PathBuf::from(&home);
+            if !home.is_empty() && path.is_absolute() {
+                return Ok(path);
+            }
+        }
+    }
     dirs::home_dir().ok_or(PathsError::NoHome)
 }
 

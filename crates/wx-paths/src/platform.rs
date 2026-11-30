@@ -23,6 +23,7 @@ impl PlatformBaseDirs {
 
         #[cfg(target_os = "linux")]
         {
+            let _ = home;
             let config_root = dirs::config_dir()
                 .ok_or(PathsError::NoConfig)?
                 .join("wx-cli");
@@ -43,6 +44,20 @@ impl PlatformBaseDirs {
 
         #[cfg(target_os = "windows")]
         {
+            // When `home` was explicitly overridden (e.g. via `HOME` in tests or
+            // portable setups), isolate all wx-cli directories under that custom home
+            // instead of the OS Known Folders (`SHGetKnownFolderPath`).
+            if dirs::home_dir().as_deref() != Some(home) {
+                let roaming = home.join("AppData").join("Roaming").join("wx-cli");
+                let local = home.join("AppData").join("Local").join("wx-cli");
+                return Ok(Self {
+                    config_root: roaming,
+                    cache_root: local.join("cache"),
+                    state_root: local.join("state"),
+                    logs_root: local.join("logs"),
+                });
+            }
+
             let config_root = dirs::config_dir()
                 .ok_or(PathsError::NoConfig)?
                 .join("wx-cli");
@@ -63,6 +78,7 @@ impl PlatformBaseDirs {
 
         #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         {
+            let _ = home;
             // Fallback: use XDG-like conventions
             let config_root = dirs::config_dir()
                 .ok_or(PathsError::NoConfig)?
